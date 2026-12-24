@@ -1,0 +1,27 @@
+// Who can see what. Talks to the API directly, the way someone poking around the site would.
+import { createRequire } from 'node:module'; const require = createRequire(process.env.MODS + '/'); const { createClient } = require('@supabase/supabase-js');
+const U = 'http://localhost:4000'; let bad = 0; const ok = (n, c) => { console.log((c ? 'ok   ' : 'FAIL ') + n); if (!c) bad++; };
+const who = async n => { const c = createClient(U, 'local', { auth: { persistSession: false } }); const { data, error } = await c.auth.signInWithPassword({ email: n + '@family.test', password: 'test-pass-1' }); if (error) throw error; c.uid = data.user.id; return c; };
+const [writer, plain, kid, bro] = await Promise.all(['writer', 'plain', 'kid', 'bro'].map(who)); const out = createClient(U, 'local', { auth: { persistSession: false } }); const lost = await who('stranger');
+const sec = async c => (await c.from('sections').select('id')).data[0].id; const ms = await sec(writer), ds = await sec(plain);
+const e = (await writer.from('entries').insert({ section_id: ms, title: 'private' }).select().single()).data;
+const file = `${writer.uid}/a.jpg`; ok('owner uploads', !(await writer.storage.from('family').upload(file, new Blob(['x']))).error);
+ok('owner attaches', !(await writer.from('media').insert({ entry_id: e.id, kind: 'photo', path: file })).error);
+const sees = async (c, id) => ((await c.from('entries').select('id').eq('id', id)).data || []).length === 1; const gets = async (c, f) => !(await c.storage.from('family').download(f)).error;
+ok('private entry hidden from others', !await sees(plain, e.id) && !await sees(kid, e.id)); ok('private file hidden from others', !await gets(plain, file) && !await gets(kid, file));
+await writer.from('entries').update({ shared_at: new Date().toISOString() }).eq('id', e.id);
+ok('shared entry and file visible to family', await sees(plain, e.id) && await gets(plain, file)); ok('shared not visible to signed-out', !await sees(out, e.id) && !await gets(out, file)); ok('shared not visible to a stranger with a login', !await sees(lost, e.id) && !await gets(lost, file));
+ok('others cannot edit shared', !((await plain.from('entries').update({ title: 'hacked' }).eq('id', e.id).select()).data || []).length);
+ok('others cannot attach to it', !!(await plain.from('media').insert({ entry_id: e.id, kind: 'photo', path: `${plain.uid}/z.jpg` })).error);
+await writer.from('entries').update({ deleted_at: new Date().toISOString() }).eq('id', e.id); ok('deleted shared entry vanishes for others', !await sees(plain, e.id) && !await gets(plain, file));
+const l = (await writer.from('letters').insert({ recipient: kid.uid, title: 'for kid', body: 'secret' }).select().single()).data; const lf = `${writer.uid}/l.jpg`; await writer.storage.from('family').upload(lf, new Blob(['x'])); await writer.from('media').insert({ letter_id: l.id, kind: 'photo', path: lf });
+const lsees = async c => ((await c.from('letters').select('id').eq('id', l.id)).data || []).length === 1; const msees = async c => ((await c.from('media').select('id').eq('letter_id', l.id)).data || []).length === 1;
+ok('sealed letter hidden from everyone else', !await lsees(kid) && !await lsees(bro) && !await lsees(plain)); ok('sealed letter file hidden', !await gets(kid, lf) && !await msees(kid));
+await kid.from('letters').update({ given_at: new Date().toISOString() }).eq('id', l.id); ok('recipient cannot unseal it', !await lsees(kid));
+const steal = await kid.from('media').insert({ entry_id: (await kid.from('entries').insert({ section_id: await sec(kid), title: 'x' }).select().single()).data.id, kind: 'photo', path: lf }); ok('cannot claim another person\'s file', !!steal.error && !await gets(kid, lf));
+await writer.from('letters').update({ given_at: new Date().toISOString() }).eq('id', l.id); ok('given letter opens for its recipient only', await lsees(kid) && await gets(kid, lf) && !await lsees(bro) && !await lsees(plain) && !await gets(bro, lf));
+ok('cannot write into someone else\'s section', !!(await plain.from('entries').insert({ section_id: ms, title: 'x' })).error); ok('cannot post as someone else', !!(await plain.from('entries').insert({ section_id: ds, owner: writer.uid, title: 'x' })).error);
+ok('cannot upload to someone else\'s folder', !!(await plain.storage.from('family').upload(`${writer.uid}/evil.jpg`, new Blob(['x']))).error); ok('stranger cannot upload', !!(await lost.storage.from('family').upload(`${lost.uid}/evil.jpg`, new Blob(['x']))).error);
+ok('stranger sees no names', !((await lost.from('profiles').select('*')).data || []).length); ok('signed-out sees no names', !((await out.from('profiles').select('*')).data || []).length);
+ok('section titles stay private', !((await plain.from('sections').select('id').eq('id', ms)).data || []).length); ok('cannot promote self', !!(await kid.from('profiles').update({ writes_letters: true }).eq('id', kid.uid)).error); ok('cannot make members from the API', !!(await kid.rpc('add_member', {})).error);
+console.log(bad ? bad + ' FAILED' : 'all passed'); process.exit(bad ? 1 : 0);
